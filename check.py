@@ -428,7 +428,11 @@ def run(mode):
             queued.append({"at": iso(now), "kind": "offline", "device": device_id,
                            "name": item["name"]})
         elif not item["offline"] and alerted:
-            minutes = max(0, int((now - float(old.get("alertedOfflineAt") or now)) // 60))
+            # 中断时长从「最后一次心跳」算，而不是从「我们发提醒」算
+            base = float(old.get("lastTs") or 0) / 1000.0
+            if base <= 0:
+                base = float(old.get("alertedOfflineAt") or now)
+            minutes = max(0, int((now - base) // 60))
             recovered_items.append((item, minutes))
             queued.append({"at": iso(now), "kind": "online", "device": device_id,
                            "name": item["name"], "minutes": minutes})
@@ -453,6 +457,11 @@ def run(mode):
             text = ""
         if text:
             messages.append(text)
+
+    # 先把本轮事件记进口径，再生成每日汇总（否则汇总会少算这一轮）
+    for event in queued:
+        state["events"].append(event)
+    state["events"] = (state.get("events") or [])[-200:]
 
     digest_sent = False
     if str(cfg.get("digest_at") or "") not in ("", "None", "null"):
@@ -484,9 +493,6 @@ def run(mode):
         return 1
 
     # 只有确认发出去，才把「已提醒」写进状态
-    for event in queued:
-        state["events"].append(event)
-    state["events"] = (state.get("events") or [])[-200:]
     for event in queued:
         device_id = event["device"]
         record = dict(previous.get(device_id) or {})
