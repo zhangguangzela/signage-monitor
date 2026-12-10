@@ -1,0 +1,537 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""南航科技看板：电视上线/掉线 → 企业微信提醒（云端版）。
+
+设计要点
+--------
+- 由 GitHub Actions 每 5 分钟跑一次，不依赖任何一台常开的电脑。
+- 订阅 MQTT 看板状态主题（retained），读每台电视最后一次心跳的 `ts`。
+  判定只看「现在 - ts」是否超过 stale_offline（默认 300 秒）：
+  断电、拔网、关页面都会让 ts 停止更新，刷新页面/网络抖动则 20 秒内就有新 ts。
+- 有变化才发企业微信群机器人，并把状态写回仓库（跨次运行记忆）。
+
+用法
+----
+    python3 check.py            # 正常运行（定时任务用）
+    python3 check.py --once     # 只打印当前快照
+    python3 check.py --dry-run  # 走判定但不发消息、不写状态
+    python3 check.py --test     # 发一条测试消息
+    python3 check.py --reset    # 清空状态文件
+"""
+
+import json
+import os
+import random
+import socket
+import struct
+import sys
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(HERE, "config.json")
+TZ_OFFSET = 8 * 3600                     # Asia/Shanghai，固定 UTC+8
+
+DEFAULTS = {
+    "brokers": [["broker.emqx.io", 1883], ["broker-cn.emqx.io", 1883]],
+    "topic_root": "nhkj/signage/v3/c7f19a2d",
+    "stale_offline": 300,                # 静默超过这么多秒算掉线
+    "collect_seconds": 6,                # 每轮订阅后收多久
+    "quiet_hours": None,                 # 例 [23, 7]：23:00–07:00 不发提醒
+    "digest_at": "08:00",                # 每日汇总时间（本地时区），null 关闭
+    "manifest_url": "https://zhangguangzela.github.io/signage-display/manifest.json",
+    "state_file": "state/status.json",
+    "webhook_env": "WECOM_WEBHOOK",      # 企业微信群机器人 webhook 所在的 secret 名
+    "title": "看板",
+}
+
+
+# ------------------------------------------------------------------ 小工具
+
+def local_time(ts=None):
+    return time.gmtime((ts if ts is not None else time.time()) + TZ_OFFSET)
+
+
+def stamp(ts=None):
+    return time.strftime("%Y-%m-%d %H:%M", local_time(ts))
+
+
+def clock(ts):
+    return time.strftime("%H:%M", local_time(ts))
+
+
+def iso(ts=None):
+    return str(int(ts if ts is not None else time.time()))
+
+
+def log(*parts):
+    print(time.strftime("%H:%M:%S", local_time()) + " " + " ".join(str(p) for p in parts),
+          flush=True)
+
+
+def span(minutes):
+    minutes = int(minutes)
+    if minutes < 1:
+        return "不到 1 分钟"
+    if minutes < 60:
+        return "{} 分钟".format(minutes)
+    hours, rest = divmod(minutes, 60)
+    return "{} 小时".format(hours) if not rest else "{} 小时 {} 分钟".format(hours, rest)
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as handle:
+            cfg.update(json.load(handle) or {})
+    except FileNotFoundError:
+        pass
+    except Exception as err:
+        log("config.json 读取失败，用默认值：", err)
+    return cfg
+
+
+# -------------------------------------------------------------- 极简 MQTT
+
+def _utf8(text):
+    raw = text.encode("utf-8")
+    return struct.pack("!H", len(raw)) + raw
+
+
+def _remaining_length(size):
+    out = bytearray()
+    while True:
+        byte = size % 128
+        size //= 128
+        if size > 0:
+            byte |= 0x80
+        out.append(byte)
+        if size == 0:
+            return bytes(out)
+
+
+class Mqtt(object):
+    """够用的 MQTT 3.1.1 客户端：CONNECT / SUBSCRIBE / PUBLISH / PING。"""
+
+    def __init__(self):
+        self.sock = None
+        self.buf = b""
+        self.pid = 0
+        self.last_send = 0
+
+    def connect(self, host, port, client_id):
+        self.close()
+        sock = socket.create_connection((host, port), timeout=20)
+        sock.settimeout(5)
+        header = _utf8("MQTT") + bytes([4, 0x02]) + struct.pack("!H", 60)
+        body = header + _utf8(client_id)
+        sock.sendall(b"\x10" + _remaining_length(len(body)) + body)
+        self.sock = sock
+        self.buf = b""
+        self.last_send = time.time()
+        self._read_packet(expect=b"\x20")           # CONNACK
+        log("已连接 MQTT", "{}:{}".format(host, port))
+
+    def subscribe(self, topic):
+        self.pid = (self.pid + 1) % 65535 or 1
+        body = struct.pack("!H", self.pid) + _utf8(topic) + bytes([0])
+        self._send(b"\x82" + _remaining_length(len(body)) + body)
+        self._read_packet(expect=b"\x90")           # SUBACK
+        log("已订阅", topic)
+
+    def _send(self, data):
+        if not self.sock:
+            return
+        self.sock.sendall(data)
+        self.last_send = time.time()
+
+    def ping(self):
+        self._send(b"\xc0\x00")
+
+    def _read_exact(self, size):
+        while len(self.buf) < size:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise IOError("连接被关闭")
+            self.buf += chunk
+        data, self.buf = self.buf[:size], self.buf[size:]
+        return data
+
+    def _read_packet(self, expect=None):
+        head = self._read_exact(1)[0]
+        multiplier = 1
+        length = 0
+        while True:
+            byte = self._read_exact(1)[0]
+            length += (byte & 0x7F) * multiplier
+            if not byte & 0x80:
+                break
+            multiplier *= 128
+        body = self._read_exact(length) if length else b""
+        kind = bytes([head & 0xF0])
+        if expect is not None and kind != expect:
+            raise IOError("收到意外报文 " + kind.hex())
+        return head, body
+
+    def pump(self, timeout=1.0):
+        """读一个报文；返回 (topic, 原始字节) 或 None（超时 / 非 PUBLISH）。"""
+        if not self.sock:
+            return None
+        self.sock.settimeout(timeout)
+        try:
+            head, body = self._read_packet()
+        except socket.timeout:
+            return None
+        if head & 0xF0 != 0x30:                     # 只关心 PUBLISH
+            return None
+        topic_len = struct.unpack("!H", body[:2])[0]
+        topic = body[2:2 + topic_len].decode("utf-8", "replace")
+        rest = body[2 + topic_len:]
+        if (head & 0x06) >> 1:                      # QoS > 0 带 packet id
+            rest = rest[2:]
+        return topic, rest
+
+    def close(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+        self.sock = None
+        self.buf = b""
+
+
+def collect(cfg):
+    """读一轮状态：返回 {device: payload} ；所有 broker 都失败时返回 None。"""
+    deadline = time.time() + float(cfg["collect_seconds"])
+    client_id = "tvcheck-" + "".join(random.choice("abcdefghijklmnopqrstuvwxyz0123456789")
+                                     for _ in range(6))
+    for entry in cfg["brokers"]:
+        host, port = entry[0], int(entry[1])
+        client = Mqtt()
+        try:
+            client.connect(str(host), port, client_id)
+            client.subscribe(str(cfg["topic_root"]) + "/+/state")
+            states = {}
+            while time.time() < deadline:
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                item = client.pump(min(0.5, max(0.05, remaining)))
+                if not item:
+                    continue
+                topic, raw = item
+                device = topic.split("/")[-2]
+                try:
+                    payload = json.loads(raw.decode("utf-8", "replace"))
+                except Exception:
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                states[device] = payload
+            client.close()
+            return states
+        except Exception as err:
+            log("连接 {}:{} 失败：{}".format(host, port, err))
+            client.close()
+    return None
+
+
+def device_names(cfg):
+    """后台配置里的设备名；拿不到就返回空字典（调用方会退化成用状态里的已知设备）。"""
+    url = str(cfg["manifest_url"])
+    last = None
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url + "?ts=" + str(int(time.time())), timeout=15) as resp:
+                manifest = json.loads(resp.read().decode("utf-8", "replace"))
+            names = {}
+            for device_id, item in (manifest.get("devices") or {}).items():
+                names[device_id] = (item or {}).get("name") or device_id
+            if names:
+                return names
+            last = "清单里没有设备"
+        except Exception as err:
+            last = err
+            time.sleep(2 + attempt * 2)
+    log("读取设备名失败（只影响显示名）：", last)
+    return {}
+
+
+# ---------------------------------------------------------------- 判定
+
+def snapshot(states, known, names, cfg, now):
+    """把 retained payload 变成「此刻每台电视是否掉线」；known 为空时不过滤。"""
+    result = {}
+    for device_id, payload in sorted(states.items()):
+        if known and device_id not in known:
+            continue                                # 后台已删除 / 遗留设备
+        stamp_ms = payload.get("ts")
+        try:
+            stamp_ms = float(stamp_ms)
+        except (TypeError, ValueError):
+            stamp_ms = 0
+        age = None
+        if stamp_ms > 0:
+            age = max(0.0, now - stamp_ms / 1000.0)
+        result[device_id] = {
+            "name": names.get(device_id) or payload.get("name") or device_id,
+            "ts": int(stamp_ms) if stamp_ms else 0,
+            "age": age,
+            "online_flag": payload.get("online") is not False,
+            "offline": age is None or age >= float(cfg["stale_offline"]),
+        }
+    return result
+
+
+def build_message(title, offline, recovered, cfg):
+    lines = []
+    for item in offline:
+        if item["age"] is None:
+            lines.append("🔴 {} 没有心跳记录".format(item["name"]))
+        else:
+            lines.append("🔴 {} {} 最后心跳，已静默 {}".format(
+                item["name"], clock(item["ts"] / 1000.0), span(item["age"] / 60.0)))
+    for item, minutes in recovered:
+        lines.append("🟢 {} {} 恢复（中断 {}）".format(item["name"], clock(item["ts"] / 1000.0),
+                                                  span(minutes)))
+    if not lines:
+        return ""
+    head = "【{}】电视掉线".format(title) if offline and not recovered else \
+        "【{}】电视恢复".format(title) if recovered and not offline else \
+        "【{}】电视状态变化".format(title)
+    text = head + "\n" + "\n".join(lines)
+    return text[:1800]                              # 企业微信 text 上限 2048 字节，留余量
+
+
+def build_digest(title, snap, state, cfg, now):
+    online = [v for v in snap.values() if not v["offline"]]
+    offline = [v for v in snap.values() if v["offline"]]
+    lines = ["【{}】每日汇总 {}".format(title, time.strftime("%H:%M", local_time(now)))]
+    lines.append("在线 {}/{}".format(len(online), len(snap)) if snap else "在线 0/0（没有读到状态）")
+    if offline:
+        lines.append("当前掉线：" + "、".join(v["name"] for v in offline))
+    since = now - 24 * 3600
+    recent = [e for e in state.get("events") or [] if float(e.get("at") or 0) >= since]
+    if recent:
+        downs = [e for e in recent if e.get("kind") == "offline"]
+        lines.append("近 24 小时：{} 次掉线，{} 次恢复".format(
+            len(downs), len([e for e in recent if e.get("kind") == "online"])))
+        for event in downs[-3:]:
+            lines.append("· {} {} 掉线{}".format(
+                event.get("name") or event.get("device"),
+                clock(float(event.get("at") or 0)),
+                "（{}）".format(span(event["minutes"])) if event.get("minutes") else ""))
+    else:
+        lines.append("近 24 小时：无异常")
+    return "\n".join(lines)[:1800]
+
+
+# ---------------------------------------------------------------- 发送
+
+def wecom(text, cfg):
+    url = (os.environ.get(cfg["webhook_env"]) or "").strip()
+    if not url:
+        log("没有配置环境变量 {}，本轮不发消息".format(cfg["webhook_env"]))
+        return False
+    body = json.dumps({"msgtype": "text", "text": {"content": text}},
+                      ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(url, data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            answer = json.loads(response.read().decode("utf-8", "replace") or "{}")
+    except Exception as err:
+        log("企业微信请求失败：", err)
+        return False
+    if answer.get("errcode") == 0:
+        log("已发企业微信：", text.replace("\n", " / "))
+        return True
+    log("企业微信拒收：", answer)
+    return False
+
+
+# ---------------------------------------------------------------- 状态
+
+def state_path(cfg):
+    path = str(cfg["state_file"])
+    return path if os.path.isabs(path) else os.path.join(HERE, path)
+
+
+def load_state(cfg):
+    try:
+        with open(state_path(cfg), "r", encoding="utf-8") as handle:
+            state = json.load(handle)
+        if isinstance(state, dict):
+            state.setdefault("version", 1)
+            state.setdefault("devices", {})
+            state.setdefault("events", [])
+            state.setdefault("digestDate", "")
+            return state
+    except FileNotFoundError:
+        pass
+    except Exception as err:
+        log("状态文件读取失败，按空状态处理：", err)
+    return {"version": 1, "devices": {}, "events": [], "digestDate": ""}
+
+
+def save_state(state, cfg):
+    path = state_path(cfg)
+    folder = os.path.dirname(path)
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(state, handle, ensure_ascii=False, indent=2, sort_keys=True)
+        handle.write("\n")
+
+
+def in_quiet(cfg, now):
+    window = cfg.get("quiet_hours")
+    if not window:
+        return False
+    start, end = int(window[0]), int(window[1])
+    hour = local_time(now).tm_hour
+    if start < end:
+        return start <= hour < end
+    return hour >= start or hour < end
+
+
+# ---------------------------------------------------------------- 主流程
+
+def run(mode):
+    cfg = load_config()
+    now = time.time()
+    state = load_state(cfg)
+    names = device_names(cfg)
+    previous = state.get("devices") or {}
+    known = set(names) | set(previous)
+    if not known:
+        log("拿不到设备清单、也没有历史状态，本轮跳过（免得把陌生设备当电视报警）")
+        return 0
+    states = collect(cfg)
+    if states is None:
+        log("两个 broker 都连不上，本轮跳过（不改状态、不提醒）")
+        return 0
+    if not states:
+        log("一条状态都没收到（broker 可能异常），本轮跳过")
+        return 0
+
+    snap = snapshot(states, known, names, cfg, now)
+    quiet = in_quiet(cfg, now)
+
+    offline_items, recovered_items, queued = [], [], []
+    for device_id, item in snap.items():
+        old = previous.get(device_id) or {}
+        alerted = bool(old.get("alertedOfflineAt"))
+        if item["offline"] and not alerted:
+            offline_items.append(item)
+            queued.append({"at": iso(now), "kind": "offline", "device": device_id,
+                           "name": item["name"]})
+        elif not item["offline"] and alerted:
+            minutes = max(0, int((now - float(old.get("alertedOfflineAt") or now)) // 60))
+            recovered_items.append((item, minutes))
+            queued.append({"at": iso(now), "kind": "online", "device": device_id,
+                           "name": item["name"], "minutes": minutes})
+
+    if mode == "once":
+        print("设备              状态      最后心跳         静默")
+        for device_id, item in snap.items():
+            age = "—" if item["age"] is None else "{} 秒".format(int(item["age"]))
+            print("{:<16} {:<8} {:<24} {}".format(
+                device_id, "离线" if item["offline"] else "在线",
+                clock(item["ts"] / 1000.0) if item["ts"] else "无记录", age))
+        print("阈值 {} 秒；本轮会发 {} 条提醒".format(cfg["stale_offline"],
+                                                1 if (offline_items or recovered_items) else 0))
+        return 0
+
+    messages = []
+    if offline_items or recovered_items:
+        text = build_message(str(cfg["title"]), offline_items, recovered_items, cfg)
+        if quiet:
+            log("静默时段（quiet_hours={}），本轮提醒推迟到时段结束".format(cfg["quiet_hours"]))
+            queued = []
+            text = ""
+        if text:
+            messages.append(text)
+
+    digest_sent = False
+    if str(cfg.get("digest_at") or "") not in ("", "None", "null"):
+        today = time.strftime("%Y-%m-%d", local_time(now))
+        hour, minute = [int(x) for x in str(cfg["digest_at"]).split(":")[:2]]
+        due = (local_time(now).tm_hour, local_time(now).tm_min) >= (hour, minute)
+        if due and state.get("digestDate") != today and not quiet:
+            messages.append(build_digest(str(cfg["title"]), snap, state, cfg, now))
+            digest_sent = True
+
+    if mode == "dry-run":
+        for text in messages:
+            print("---- 会发送 ----\n" + text)
+        if not messages:
+            print("本轮没有要发的消息")
+        return 0
+
+    if mode == "test":
+        text = "【{}】企业微信通道测试：收到即可，云端监控已就绪。".format(cfg["title"])
+        return 0 if wecom(text, cfg) else 1
+
+    sent_all = True
+    for text in messages:
+        if not wecom(text, cfg):
+            sent_all = False
+
+    if not sent_all:
+        log("有消息没发出去，本轮不记状态，下一轮重试")
+        return 1
+
+    # 只有确认发出去，才把「已提醒」写进状态
+    for event in queued:
+        state["events"].append(event)
+    state["events"] = (state.get("events") or [])[-200:]
+    for event in queued:
+        device_id = event["device"]
+        record = dict(previous.get(device_id) or {})
+        record["name"] = event["name"]
+        item = snap.get(device_id)
+        if item:
+            record["lastTs"] = item["ts"]
+        if event["kind"] == "offline":
+            record["alertedOfflineAt"] = iso(now)
+        else:
+            record["alertedOfflineAt"] = None
+            record["recoveredAt"] = iso(now)
+            record["lastDowntimeMinutes"] = event.get("minutes", 0)
+        previous[device_id] = record
+    # 新出现的设备只记名字，不写随时间变化的字段，避免每轮都产生提交
+    for device_id, item in snap.items():
+        if device_id not in previous:
+            previous[device_id] = {"name": item["name"], "alertedOfflineAt": None}
+    state["devices"] = previous
+    state["checkedAt"] = iso(now)
+    if digest_sent:
+        state["digestDate"] = time.strftime("%Y-%m-%d", local_time(now))
+
+    before = json.dumps({k: v for k, v in load_state(cfg).items() if k != "checkedAt"},
+                        sort_keys=True, ensure_ascii=False)
+    after = json.dumps({k: v for k, v in state.items() if k != "checkedAt"},
+                       sort_keys=True, ensure_ascii=False)
+    save_state(state, cfg)
+    log("状态已更新" + ("" if before != after else "（无变化）"))
+    return 0
+
+
+def main(argv):
+    modes = [a for a in argv if a.startswith("--")]
+    mode = "run"
+    for flag in modes:
+        name = flag.lstrip("-")
+        if name in ("once", "dry-run", "test", "reset"):
+            mode = name
+    if mode == "reset":
+        save_state({"version": 1, "devices": {}, "events": [], "digestDate": ""}, load_config())
+        log("状态已清空")
+        return 0
+    return run(mode)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

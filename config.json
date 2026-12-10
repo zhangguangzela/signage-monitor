@@ -1,0 +1,12 @@
+{
+  "brokers": [["broker.emqx.io", 1883], ["broker-cn.emqx.io", 1883]],
+  "topic_root": "nhkj/signage/v3/c7f19a2d",
+  "stale_offline": 300,
+  "collect_seconds": 6,
+  "quiet_hours": null,
+  "digest_at": "08:00",
+  "manifest_url": "https://zhangguangzela.github.io/signage-display/manifest.json",
+  "state_file": "state/status.json",
+  "webhook_env": "WECOM_WEBHOOK",
+  "title": "看板"
+}
