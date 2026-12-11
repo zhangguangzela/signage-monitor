@@ -1,6 +1,14 @@
 {
-  "checkedAt": "1796955406",
+  "checkedAt": "1797012141",
   "devices": {
+    "TV-7372": {
+      "alertedOfflineAt": null,
+      "name": "2号厅 737#2"
+    },
+    "TV-7f3a": {
+      "alertedOfflineAt": null,
+      "name": "3号厅 C909"
+    },
     "TV-83EE": {
       "alertedOfflineAt": "1796955406",
       "lastDowntimeMinutes": 1425,
@@ -8,9 +16,17 @@
       "name": "k30pro 测试手机",
       "recoveredAt": "1796954992"
     },
+    "TV-A70B": {
+      "alertedOfflineAt": null,
+      "name": "2号厅 A350"
+    },
     "TV-FE49": {
       "alertedOfflineAt": null,
       "name": "4号厅 737#1"
+    },
+    "TV-FE99": {
+      "alertedOfflineAt": null,
+      "name": "5号厅 A320#18"
     }
   },
   "digestDate": "2026-12-11",
