@@ -7,6 +7,19 @@
   "digest_at": "08:00",
   "manifest_url": "https://zhangguangzela.github.io/signage-display/manifest.json",
   "state_file": "state/status.json",
-  "webhook_env": "WECOM_WEBHOOK",
-  "title": "看板"
+  "title": "看板",
+  "mail": {
+    "host": "smtp.qq.com",
+    "port": 465,
+    "ssl": true,
+    "starttls": false,
+    "from_name": "看板提醒"
+  },
+  "mail_env": {
+    "host": "SMTP_HOST",
+    "port": "SMTP_PORT",
+    "user": "SMTP_USER",
+    "pass": "SMTP_PASS",
+    "to": "MAIL_TO"
+  }
 }

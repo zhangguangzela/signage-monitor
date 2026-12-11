@@ -4,7 +4,8 @@
   "devices": {
     "TV-83EE": {
       "name": "k30pro 测试手机",
-      "alertedOfflineAt": null
+      "lastTs": 1796869440000,
+      "alertedOfflineAt": "1796953566"
     },
     "TV-FE49": {
       "name": "4号厅 737#1",

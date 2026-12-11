@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""南航科技看板：电视上线/掉线 → 企业微信提醒（云端版）。
+"""南航科技看板：电视上线/掉线 → 邮件提醒（云端版）。
 
 设计要点
 --------
@@ -22,11 +22,15 @@
 import json
 import os
 import random
+import smtplib
 import socket
 import struct
 import sys
 import time
 import urllib.request
+from email.header import Header
+from email.message import EmailMessage
+from email.utils import formataddr, formatdate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(HERE, "config.json")
@@ -41,8 +45,22 @@ DEFAULTS = {
     "digest_at": "08:00",                # 每日汇总时间（本地时区），null 关闭
     "manifest_url": "https://zhangguangzela.github.io/signage-display/manifest.json",
     "state_file": "state/status.json",
-    "webhook_env": "WECOM_WEBHOOK",      # 企业微信群机器人 webhook 所在的 secret 名
     "title": "看板",
+    # 邮件通道：host/port 可被环境变量覆盖，账号密码只走 secret
+    "mail": {
+        "host": "smtp.qq.com",
+        "port": 465,
+        "ssl": True,
+        "starttls": False,
+        "from_name": "看板提醒",
+    },
+    "mail_env": {
+        "host": "SMTP_HOST",
+        "port": "SMTP_PORT",
+        "user": "SMTP_USER",
+        "pass": "SMTP_PASS",
+        "to": "MAIL_TO",
+    },
 }
 
 
@@ -284,7 +302,14 @@ def snapshot(states, known, names, cfg, now):
     return result
 
 
-def build_message(title, offline, recovered, cfg):
+def mail_footer(cfg):
+    minutes = int(float(cfg.get("stale_offline") or 300) // 60) or 5
+    return ("\n\n由云端每 5 分钟检查一次，静默超过 {} 分钟判定掉线；"
+            "阈值和收件人见仓库 config.json 与 README。").format(minutes)
+
+
+def build_alert(title, offline, recovered, cfg, now):
+    """返回 {"subject": ..., "body": ...}；没有内容时返回 None。"""
     lines = []
     for item in offline:
         if item["age"] is None:
@@ -296,18 +321,23 @@ def build_message(title, offline, recovered, cfg):
         lines.append("🟢 {} {} 恢复（中断 {}）".format(item["name"], clock(item["ts"] / 1000.0),
                                                   span(minutes)))
     if not lines:
-        return ""
-    head = "【{}】电视掉线".format(title) if offline and not recovered else \
-        "【{}】电视恢复".format(title) if recovered and not offline else \
-        "【{}】电视状态变化".format(title)
-    text = head + "\n" + "\n".join(lines)
-    return text[:1800]                              # 企业微信 text 上限 2048 字节，留余量
+        return None
+    stamp = clock(now)
+    if offline and not recovered:
+        what = offline[0]["name"] if len(offline) == 1 else "{} 台电视".format(len(offline))
+        subject = "【{}】🔴 {} 掉线 {}".format(title, what, stamp)
+    elif recovered and not offline:
+        what = recovered[0][0]["name"] if len(recovered) == 1 else "{} 台电视".format(len(recovered))
+        subject = "【{}】🟢 {} 恢复 {}".format(title, what, stamp)
+    else:
+        subject = "【{}】{} 台电视状态变化 {}".format(title, len(offline) + len(recovered), stamp)
+    return {"subject": subject[:120], "body": "\n".join(lines) + mail_footer(cfg)}
 
 
 def build_digest(title, snap, state, cfg, now):
     online = [v for v in snap.values() if not v["offline"]]
     offline = [v for v in snap.values() if v["offline"]]
-    lines = ["【{}】每日汇总 {}".format(title, time.strftime("%H:%M", local_time(now)))]
+    lines = []
     lines.append("在线 {}/{}".format(len(online), len(snap)) if snap else "在线 0/0（没有读到状态）")
     if offline:
         lines.append("当前掉线：" + "、".join(v["name"] for v in offline))
@@ -324,30 +354,76 @@ def build_digest(title, snap, state, cfg, now):
                 "（{}）".format(span(event["minutes"])) if event.get("minutes") else ""))
     else:
         lines.append("近 24 小时：无异常")
-    return "\n".join(lines)[:1800]
+    subject = "【{}】每日汇总 {}".format(title, time.strftime("%Y-%m-%d", local_time(now)))
+    return {"subject": subject, "body": "\n".join(lines) + mail_footer(cfg)}
 
 
 # ---------------------------------------------------------------- 发送
 
-def wecom(text, cfg):
-    url = (os.environ.get(cfg["webhook_env"]) or "").strip()
-    if not url:
-        log("没有配置环境变量 {}，本轮不发消息".format(cfg["webhook_env"]))
+def mail_config(cfg):
+    block = cfg.get("mail") or {}
+    names = cfg.get("mail_env") or {}
+
+    def env(key):
+        name = names.get(key) or ""
+        return (os.environ.get(name) or "").strip() if name else ""
+
+    user = env("user")
+    return {
+        "host": env("host") or block.get("host") or "smtp.qq.com",
+        "port": int(env("port") or block.get("port") or 465),
+        "ssl": bool(block.get("ssl", True)),
+        "starttls": bool(block.get("starttls", False)),
+        "from_name": block.get("from_name") or "看板提醒",
+        "user": user,
+        "password": env("pass"),
+        "to": env("to") or user,
+    }
+
+
+def send_mail(subject, body, cfg):
+    """发一封纯文本邮件；返回是否成功。失败会在同一轮里重试两次。"""
+    settings = mail_config(cfg)
+    if not settings["user"] or not settings["password"]:
+        log("没有配置邮箱凭据（SMTP_USER / SMTP_PASS），本轮不发信")
         return False
-    body = json.dumps({"msgtype": "text", "text": {"content": text}},
-                      ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(url, data=body, method="POST",
-                                     headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            answer = json.loads(response.read().decode("utf-8", "replace") or "{}")
-    except Exception as err:
-        log("企业微信请求失败：", err)
-        return False
-    if answer.get("errcode") == 0:
-        log("已发企业微信：", text.replace("\n", " / "))
-        return True
-    log("企业微信拒收：", answer)
+    message = EmailMessage()
+    message["From"] = formataddr((str(Header(settings["from_name"], "utf-8")), settings["user"]))
+    message["To"] = settings["to"]
+    message["Subject"] = str(Header(subject, "utf-8"))
+    message["Date"] = formatdate(localtime=True)
+    message.set_content(body)
+    last = None
+    for attempt, wait in enumerate((0, 3, 6)):
+        if wait:
+            time.sleep(wait)
+        server = None
+        try:
+            if settings["ssl"]:
+                server = smtplib.SMTP_SSL(settings["host"], settings["port"], timeout=25)
+            else:
+                server = smtplib.SMTP(settings["host"], settings["port"], timeout=25)
+            server.ehlo()
+            if settings["starttls"]:
+                server.starttls()
+                server.ehlo()
+            if server.has_extn("auth"):
+                server.login(settings["user"], settings["password"])
+            else:
+                log("邮件服务器不支持 AUTH，跳过登录（仅本机测试场景）")
+            server.send_message(message)
+            log("已发邮件：", subject, "→", settings["to"])
+            return True
+        except Exception as err:
+            last = err
+            log("发信失败（第 {} 次）：{}".format(attempt + 1, err))
+        finally:
+            if server is not None:
+                try:
+                    server.quit()
+                except Exception:
+                    pass
+    log("邮件放弃：", last)
     return False
 
 
@@ -448,15 +524,15 @@ def run(mode):
                                                 1 if (offline_items or recovered_items) else 0))
         return 0
 
-    messages = []
+    messages = []                      # [{"subject": ..., "body": ...}]
     if offline_items or recovered_items:
-        text = build_message(str(cfg["title"]), offline_items, recovered_items, cfg)
+        alert = build_alert(str(cfg["title"]), offline_items, recovered_items, cfg, now)
         if quiet:
             log("静默时段（quiet_hours={}），本轮提醒推迟到时段结束".format(cfg["quiet_hours"]))
             queued = []
-            text = ""
-        if text:
-            messages.append(text)
+            alert = None
+        if alert:
+            messages.append(alert)
 
     # 先把本轮事件记进口径，再生成每日汇总（否则汇总会少算这一轮）
     for event in queued:
@@ -473,19 +549,22 @@ def run(mode):
             digest_sent = True
 
     if mode == "dry-run":
-        for text in messages:
-            print("---- 会发送 ----\n" + text)
+        for item in messages:
+            print("---- 会发送 ----\n主题: {}\n{}".format(item["subject"], item["body"]))
         if not messages:
             print("本轮没有要发的消息")
         return 0
 
     if mode == "test":
-        text = "【{}】企业微信通道测试：收到即可，云端监控已就绪。".format(cfg["title"])
-        return 0 if wecom(text, cfg) else 1
+        minutes = int(float(cfg.get("stale_offline") or 300) // 60) or 5
+        subject = "【{}】邮件通道测试".format(cfg["title"])
+        body = ("收到这封邮件说明云端提醒已经通了。\n"
+                "以后电视掉线 / 恢复都会发到这个邮箱，静默超过 {} 分钟算掉线。").format(minutes)
+        return 0 if send_mail(subject, body, cfg) else 1
 
     sent_all = True
-    for text in messages:
-        if not wecom(text, cfg):
+    for item in messages:
+        if not send_mail(item["subject"], item["body"], cfg):
             sent_all = False
 
     if not sent_all:
