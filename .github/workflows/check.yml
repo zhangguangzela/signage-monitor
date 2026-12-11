@@ -1,0 +1,59 @@
+name: tv-monitor
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run = 正常一轮；test = 发测试邮件；dry-run = 只判定不发送"
+        required: false
+        default: run
+        type: choice
+        options:
+          - run
+          - test
+          - dry-run
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tv-monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 检查电视状态
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          case "${{ inputs.mode }}" in
+            test) python3 check.py --test ;;
+            dry-run) python3 check.py --dry-run ;;
+            *) python3 check.py ;;
+          esac
+
+      - name: 回写状态
+        run: |
+          if git diff --quiet -- state/; then
+            echo "状态没有变化，不提交"
+            exit 0
+          fi
+          git config user.name "tv-monitor-bot"
+          git config user.email "tv-monitor-bot@users.noreply.github.com"
+          git add state
+          git commit -m "state: $(date -u +%FT%TZ)"
+          git push || (git pull --rebase --autostash && git push)
