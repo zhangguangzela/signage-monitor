@@ -1,8 +1,8 @@
 {
-  "checkedAt": "1796954992",
+  "checkedAt": "1796955406",
   "devices": {
     "TV-83EE": {
-      "alertedOfflineAt": null,
+      "alertedOfflineAt": "1796955406",
       "lastDowntimeMinutes": 1425,
       "lastTs": 1796954979272,
       "name": "k30pro 测试手机",
@@ -20,6 +20,12 @@
       "device": "TV-83EE",
       "kind": "online",
       "minutes": 1425,
+      "name": "k30pro 测试手机"
+    },
+    {
+      "at": "1796955406",
+      "device": "TV-83EE",
+      "kind": "offline",
       "name": "k30pro 测试手机"
     }
   ],
