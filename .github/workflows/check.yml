@@ -1,4 +1,5 @@
 name: tv-monitor
+# cron re-arm 2026-12-11
 
 on:
   schedule:
