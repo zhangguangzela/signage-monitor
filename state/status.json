@@ -1,17 +1,17 @@
 {
-  "version": 1,
-  "checkedAt": "",
+  "checkedAt": "1796954549",
   "devices": {
     "TV-83EE": {
-      "name": "k30pro 测试手机",
+      "alertedOfflineAt": "1796953566",
       "lastTs": 1796869440000,
-      "alertedOfflineAt": "1796953566"
+      "name": "k30pro 测试手机"
     },
     "TV-FE49": {
-      "name": "4号厅 737#1",
-      "alertedOfflineAt": null
+      "alertedOfflineAt": null,
+      "name": "4号厅 737#1"
     }
   },
+  "digestDate": "2026-12-11",
   "events": [],
-  "digestDate": ""
+  "version": 1
 }
