@@ -1,5 +1,5 @@
 {
-  "checkedAt": "1797068123",
+  "checkedAt": "1797068425",
   "devices": {
     "TV-7372": {
       "alertedOfflineAt": null,
@@ -21,7 +21,8 @@
       "name": "2号厅 A350"
     },
     "TV-FE49": {
-      "alertedOfflineAt": null,
+      "alertedOfflineAt": "1797068425",
+      "lastTs": 1796968182158,
       "name": "4号厅 737#1"
     },
     "TV-FE99": {
@@ -43,6 +44,12 @@
       "device": "TV-83EE",
       "kind": "offline",
       "name": "k30pro 测试手机"
+    },
+    {
+      "at": "1797068425",
+      "device": "TV-FE49",
+      "kind": "offline",
+      "name": "4号厅 737#1"
     }
   ],
   "version": 1
