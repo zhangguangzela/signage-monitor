@@ -2,6 +2,36 @@
 
 电视上线/掉线 → **发邮件到指定邮箱**。由 GitHub Actions 每 5 分钟检查一次，**不依赖任何一台常开的电脑**。
 
+## 谁在触发
+
+GitHub 自带的 `schedule` 在公共仓库上会被大幅降频（实测十八小时才跑一次），不能靠。真正按点触发的是外部定时器：
+
+| 角色 | 说明 |
+| --- | --- |
+| 定时器 | Netlify 站点 `whimsical-marshmallow-c97c5f` 的定时函数 `tick`，每 5 分钟调一次 GitHub API 的 `workflow_dispatch` |
+| 函数源码 | `netlify/functions/tick.mjs`（`config.schedule = "*/5 * * * *"`），和 `netlify.toml` 一起部署 |
+| 凭证 | 站点环境变量 `GH_TOKEN`；只需本仓库的 workflow 权限 |
+| 兜底 | `check.yml` 里的 `schedule` 照旧保留，基本不跑，不冲突 |
+
+链路里没有任何本地机器：Mac 关机、合盖、断网都不影响。
+
+### 确认它还活着
+
+公开仓库，不用登录：
+
+```sh
+curl -s "https://api.github.com/repos/zhangguangzela/signage-monitor/actions/runs?per_page=5" \
+  | grep -E '"(created_at|event)"'
+```
+
+最近几条都是 5 分钟一档的 `workflow_dispatch` 就正常。**最后一次超过 15 分钟** = 定时器断了，此时邮件提醒也是停的。
+
+### 修它
+
+- **重新部署**：新建 Netlify 站点 → Drop 拖入一个 zip（内含 `netlify.toml` 与 `netlify/functions/tick.mjs`）→ 站点环境变量设 `GH_TOKEN` → Deploy。函数不需要有人访问网站也会按点跑。
+- **换 token**：GitHub 生成 classic token（勾 `repo`、`workflow`），改站点环境变量 `GH_TOKEN`。线上函数里还留着一份写死的旧 token 当兜底，改环境变量不改代码也能覆盖它。
+- **退回本机定时**：`launchctl enable gui/$UID/com.cangdu.signage-dispatch && launchctl load ~/Library/LaunchAgents/com.cangdu.signage-dispatch.plist`，脚本在 `~/个人/tools/signage-dispatch/dispatch.sh`。
+
 ## 怎么判断
 
 - 播放端每 20 秒向 MQTT 主题 `nhkj/signage/v3/c7f19a2d/<设备>/state` 发布一条 retained 状态，字段 `ts` 是这次心跳的毫秒时间戳。
@@ -57,7 +87,7 @@ SMTP_USER=… SMTP_PASS=… MAIL_TO=… python3 check.py --test
 
 ## 状态与提交
 
-`state/status.json` 记住「哪台已经报过掉线」，用来去重、算中断时长、发每日汇总；只在状态变化或每日汇总时才提交，不会每轮刷提交。
+`state/status.json` 记住「哪台已经报过掉线」，用来去重、算中断时长、发每日汇总。每轮都会把 `checkedAt` 写回去提交一次（约 288 次/天），所以看提交时间就知道定时器有没有在跑；但**邮件只在状态变化或每日汇总时发**。
 
 ## 邮件长什么样
 
@@ -66,7 +96,7 @@ SMTP_USER=… SMTP_PASS=… MAIL_TO=… python3 check.py --test
 
 ## 局限
 
-- GitHub 定时任务不保证准点：通常 5 分钟一轮，忙时可能延迟到 15 分钟，偶发整轮跳过（下一轮会补，因为判定看的是绝对静默时长）。
+- 准点靠 Netlify 那个定时函数（实测每轮比整点晚 15～20 秒）；Netlify 挂了或 token 过期就退回到 GitHub 自己的 `schedule`，那个不可靠（可能十几小时才跑一次），期间掉线可能晚报几十分钟。判定看的是绝对静默时长，所以晚跑的下一轮会补报。
 - 公开仓库：状态文件与 Actions 日志公开（只有设备名和时间戳）；邮箱与授权码只在 secret 里。
 - 邮件进垃圾箱的话手机可能不弹通知：把发件人加入白名单即可。
 - 想做到 1 分钟级：把 `check.py` 原样搬到任何常开设备（现场电脑 / NAS / 云主机），设好环境变量用 cron 每 1～2 分钟跑一次，代码不用改。
