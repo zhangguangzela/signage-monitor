@@ -1,5 +1,5 @@
 {
-  "checkedAt": "1797068425",
+  "checkedAt": "1797068724",
   "devices": {
     "TV-7372": {
       "alertedOfflineAt": null,
@@ -21,9 +21,11 @@
       "name": "2号厅 A350"
     },
     "TV-FE49": {
-      "alertedOfflineAt": "1797068425",
-      "lastTs": 1796968182158,
-      "name": "4号厅 737#1"
+      "alertedOfflineAt": null,
+      "lastDowntimeMinutes": 1675,
+      "lastTs": 1797068722754,
+      "name": "4号厅 737#1",
+      "recoveredAt": "1797068724"
     },
     "TV-FE99": {
       "alertedOfflineAt": null,
@@ -49,6 +51,13 @@
       "at": "1797068425",
       "device": "TV-FE49",
       "kind": "offline",
+      "name": "4号厅 737#1"
+    },
+    {
+      "at": "1797068724",
+      "device": "TV-FE49",
+      "kind": "online",
+      "minutes": 1675,
       "name": "4号厅 737#1"
     }
   ],
