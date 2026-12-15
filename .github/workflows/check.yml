@@ -8,17 +8,19 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "run = 正常一轮；test = 发测试邮件；dry-run = 只判定不发送"
+        description: "run = 正常一轮；test = 发测试邮件；github-test = 测 GitHub 通知；dry-run = 只判定不发送"
         required: false
         default: run
         type: choice
         options:
           - run
           - test
+          - github-test
           - dry-run
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: tv-monitor
@@ -41,9 +43,11 @@ jobs:
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           case "${{ inputs.mode }}" in
             test) python3 check.py --test ;;
+            github-test) python3 check.py --test-github ;;
             dry-run) python3 check.py --dry-run ;;
             *) python3 check.py ;;
           esac

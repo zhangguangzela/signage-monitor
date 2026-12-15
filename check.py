@@ -16,6 +16,7 @@
     python3 check.py --once     # 只打印当前快照
     python3 check.py --dry-run  # 走判定但不发消息、不写状态
     python3 check.py --test     # 发一条测试消息
+    python3 check.py --test-github  # 只测试 GitHub issue 通知
     python3 check.py --reset    # 清空状态文件
 """
 
@@ -27,6 +28,7 @@ import socket
 import struct
 import sys
 import time
+import urllib.error
 import urllib.request
 from email.header import Header
 from email.message import EmailMessage
@@ -302,10 +304,10 @@ def snapshot(states, known, names, cfg, now):
     return result
 
 
-def mail_footer(cfg):
+def alert_footer(cfg):
     minutes = int(float(cfg.get("stale_offline") or 300) // 60) or 5
     return ("\n\n由云端每 5 分钟检查一次，静默超过 {} 分钟判定掉线；"
-            "阈值和收件人见仓库 config.json 与 README。").format(minutes)
+            "阈值见仓库 config.json 与 README。").format(minutes)
 
 
 def build_alert(title, offline, recovered, cfg, now):
@@ -331,7 +333,7 @@ def build_alert(title, offline, recovered, cfg, now):
         subject = "【{}】🟢 {} 恢复 {}".format(title, what, stamp)
     else:
         subject = "【{}】{} 台电视状态变化 {}".format(title, len(offline) + len(recovered), stamp)
-    return {"subject": subject[:120], "body": "\n".join(lines) + mail_footer(cfg)}
+    return {"subject": subject[:120], "body": "\n".join(lines) + alert_footer(cfg)}
 
 
 def build_digest(title, snap, state, cfg, now):
@@ -355,7 +357,7 @@ def build_digest(title, snap, state, cfg, now):
     else:
         lines.append("近 24 小时：无异常")
     subject = "【{}】每日汇总 {}".format(title, time.strftime("%Y-%m-%d", local_time(now)))
-    return {"subject": subject, "body": "\n".join(lines) + mail_footer(cfg)}
+    return {"subject": subject, "body": "\n".join(lines) + alert_footer(cfg)}
 
 
 # ---------------------------------------------------------------- 发送
@@ -425,6 +427,85 @@ def send_mail(subject, body, cfg):
                     pass
     log("邮件放弃：", last)
     return False
+
+
+def notify_github(subject, body, cfg):
+    """在一个固定的 GitHub issue 里 @仓库主人，由 GitHub 发邮件通知。
+
+    只用 Actions 自带的 GITHUB_TOKEN，不需要把发信凭据交给项目。返回是否成功。
+    """
+    token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    repo = (os.environ.get("GITHUB_REPOSITORY") or "").strip()
+    if not token or not repo:
+        log("没有配置 GitHub 通知（GITHUB_TOKEN / GITHUB_REPOSITORY）")
+        return False
+    title = "【{}】掉线 / 恢复提醒".format(cfg.get("title") or "看板")
+    api = "https://api.github.com/repos/" + repo
+    headers = {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "tv-monitor",
+    }
+
+    def call(method, url, payload=None):
+        data = None
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=25) as response:
+                return response.status, json.loads(response.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as err:
+            try:
+                detail = err.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                detail = ""
+            log("GitHub 通知失败：", method, url.split("?")[0], err.code, detail)
+        except Exception as err:
+            log("GitHub 通知失败：", method, err)
+        return 0, None
+
+    status, issues = call("GET", api + "/issues?state=all&per_page=100")
+    if status != 200 or not isinstance(issues, list):
+        return False
+    issue = None
+    for candidate in issues:
+        if (candidate.get("title") == title
+                and "pull_request" not in candidate
+                and (candidate.get("user") or {}).get("login") == "github-actions[bot]"):
+            issue = candidate
+            break
+
+    owner = repo.split("/", 1)[0]
+    text = ("@{}\n\n**{}**\n\n{}\n\n— 由 GitHub Actions 自动发送，无需回复。"
+            .format(owner, subject, body))
+    if issue is None:
+        status, created = call("POST", api + "/issues", {"title": title, "body": text})
+        if status == 201 and created:
+            log("已创建 GitHub 提醒 issue #{}：{}".format(created.get("number"), subject))
+            return True
+        return False
+
+    number = issue.get("number")
+    if issue.get("state") != "open":
+        status, _ = call("PATCH", "{}/issues/{}".format(api, number), {"state": "open"})
+        if status != 200:
+            return False
+    status, _ = call("POST", "{}/issues/{}/comments".format(api, number), {"body": text})
+    if status == 201:
+        log("已发 GitHub 提醒：{} → issue #{}".format(subject, number))
+        return True
+    return False
+
+
+def send_github_test(cfg):
+    minutes = int(float(cfg.get("stale_offline") or 300) // 60) or 5
+    subject = "【{}】GitHub 通知通道测试".format(cfg.get("title") or "看板")
+    body = ("收到这条通知，说明电视看板掉线提醒可以通过 GitHub 发到你的邮箱了。\n"
+            "以后电视掉线 / 恢复都会在这个 issue 下通知，静默超过 {} 分钟算掉线。").format(minutes)
+    return notify_github(subject, body, cfg)
 
 
 # ---------------------------------------------------------------- 状态
@@ -609,12 +690,14 @@ def main(argv):
     mode = "run"
     for flag in modes:
         name = flag.lstrip("-")
-        if name in ("once", "dry-run", "test", "reset"):
+        if name in ("once", "dry-run", "test", "test-github", "reset"):
             mode = name
     if mode == "reset":
         save_state({"version": 1, "devices": {}, "events": [], "digestDate": ""}, load_config())
         log("状态已清空")
         return 0
+    if mode == "test-github":
+        return 0 if send_github_test(load_config()) else 1
     return run(mode)
 
 
