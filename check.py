@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""南航科技看板：电视上线/掉线 → 邮件提醒（云端版）。
+"""南航科技看板：电视上线/掉线 → GitHub 通知（GitHub 发邮件提醒，云端版）。
 
 设计要点
 --------
@@ -8,31 +8,26 @@
 - 订阅 MQTT 看板状态主题（retained），读每台电视最后一次心跳的 `ts`。
   判定只看「现在 - ts」是否超过 stale_offline（默认 300 秒）：
   断电、拔网、关页面都会让 ts 停止更新，刷新页面/网络抖动则 20 秒内就有新 ts。
-- 有变化才发企业微信群机器人，并把状态写回仓库（跨次运行记忆）。
+- 有变化才在固定的 GitHub issue 里 @你，由 GitHub 发邮件通知，并把状态写回仓库。
 
 用法
 ----
     python3 check.py            # 正常运行（定时任务用）
     python3 check.py --once     # 只打印当前快照
     python3 check.py --dry-run  # 走判定但不发消息、不写状态
-    python3 check.py --test     # 发一条测试消息
-    python3 check.py --test-github  # 只测试 GitHub issue 通知
+    python3 check.py --test     # 发一条 GitHub 通知测试（需 GITHUB_TOKEN）
     python3 check.py --reset    # 清空状态文件
 """
 
 import json
 import os
 import random
-import smtplib
 import socket
 import struct
 import sys
 import time
 import urllib.error
 import urllib.request
-from email.header import Header
-from email.message import EmailMessage
-from email.utils import formataddr, formatdate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_FILE = os.path.join(HERE, "config.json")
@@ -48,21 +43,6 @@ DEFAULTS = {
     "manifest_url": "https://zhangguangzela.github.io/signage-display/manifest.json",
     "state_file": "state/status.json",
     "title": "看板",
-    # 邮件通道：host/port 可被环境变量覆盖，账号密码只走 secret
-    "mail": {
-        "host": "smtp.qq.com",
-        "port": 465,
-        "ssl": True,
-        "starttls": False,
-        "from_name": "看板提醒",
-    },
-    "mail_env": {
-        "host": "SMTP_HOST",
-        "port": "SMTP_PORT",
-        "user": "SMTP_USER",
-        "pass": "SMTP_PASS",
-        "to": "MAIL_TO",
-    },
 }
 
 
@@ -362,73 +342,6 @@ def build_digest(title, snap, state, cfg, now):
 
 # ---------------------------------------------------------------- 发送
 
-def mail_config(cfg):
-    block = cfg.get("mail") or {}
-    names = cfg.get("mail_env") or {}
-
-    def env(key):
-        name = names.get(key) or ""
-        return (os.environ.get(name) or "").strip() if name else ""
-
-    user = env("user")
-    return {
-        "host": env("host") or block.get("host") or "smtp.qq.com",
-        "port": int(env("port") or block.get("port") or 465),
-        "ssl": bool(block.get("ssl", True)),
-        "starttls": bool(block.get("starttls", False)),
-        "from_name": block.get("from_name") or "看板提醒",
-        "user": user,
-        "password": env("pass"),
-        "to": env("to") or user,
-    }
-
-
-def send_mail(subject, body, cfg):
-    """发一封纯文本邮件；返回是否成功。失败会在同一轮里重试两次。"""
-    settings = mail_config(cfg)
-    if not settings["user"] or not settings["password"]:
-        log("没有配置邮箱凭据（SMTP_USER / SMTP_PASS），本轮不发信")
-        return False
-    message = EmailMessage()
-    message["From"] = formataddr((str(Header(settings["from_name"], "utf-8")), settings["user"]))
-    message["To"] = settings["to"]
-    message["Subject"] = str(Header(subject, "utf-8"))
-    message["Date"] = formatdate(localtime=True)
-    message.set_content(body)
-    last = None
-    for attempt, wait in enumerate((0, 3, 6)):
-        if wait:
-            time.sleep(wait)
-        server = None
-        try:
-            if settings["ssl"]:
-                server = smtplib.SMTP_SSL(settings["host"], settings["port"], timeout=25)
-            else:
-                server = smtplib.SMTP(settings["host"], settings["port"], timeout=25)
-            server.ehlo()
-            if settings["starttls"]:
-                server.starttls()
-                server.ehlo()
-            if server.has_extn("auth"):
-                server.login(settings["user"], settings["password"])
-            else:
-                log("邮件服务器不支持 AUTH，跳过登录（仅本机测试场景）")
-            server.send_message(message)
-            log("已发邮件：", subject, "→", settings["to"])
-            return True
-        except Exception as err:
-            last = err
-            log("发信失败（第 {} 次）：{}".format(attempt + 1, err))
-        finally:
-            if server is not None:
-                try:
-                    server.quit()
-                except Exception:
-                    pass
-    log("邮件放弃：", last)
-    return False
-
-
 def notify_github(subject, body, cfg):
     """在一个固定的 GitHub issue 里 @仓库主人，由 GitHub 发邮件通知。
 
@@ -636,16 +549,9 @@ def run(mode):
             print("本轮没有要发的消息")
         return 0
 
-    if mode == "test":
-        minutes = int(float(cfg.get("stale_offline") or 300) // 60) or 5
-        subject = "【{}】邮件通道测试".format(cfg["title"])
-        body = ("收到这封邮件说明云端提醒已经通了。\n"
-                "以后电视掉线 / 恢复都会发到这个邮箱，静默超过 {} 分钟算掉线。").format(minutes)
-        return 0 if send_mail(subject, body, cfg) else 1
-
     sent_all = True
     for item in messages:
-        if not send_mail(item["subject"], item["body"], cfg):
+        if not notify_github(item["subject"], item["body"], cfg):
             sent_all = False
 
     if not sent_all:
@@ -696,7 +602,7 @@ def main(argv):
         save_state({"version": 1, "devices": {}, "events": [], "digestDate": ""}, load_config())
         log("状态已清空")
         return 0
-    if mode == "test-github":
+    if mode in ("test", "test-github"):
         return 0 if send_github_test(load_config()) else 1
     return run(mode)
 
