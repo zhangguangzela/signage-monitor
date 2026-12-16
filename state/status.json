@@ -1,10 +1,12 @@
 {
-  "checkedAt": "1797407423",
+  "checkedAt": "1797407726",
   "devices": {
     "TV-7372": {
-      "alertedOfflineAt": "1797407423",
-      "lastTs": 1797241414647,
-      "name": "2号厅 737#2"
+      "alertedOfflineAt": null,
+      "lastDowntimeMinutes": 2771,
+      "lastTs": 1797407723381,
+      "name": "2号厅 737#2",
+      "recoveredAt": "1797407726"
     },
     "TV-7f3a": {
       "alertedOfflineAt": null,
@@ -18,9 +20,11 @@
       "recoveredAt": "1796954992"
     },
     "TV-A70B": {
-      "alertedOfflineAt": "1797407423",
-      "lastTs": 1797241409627,
-      "name": "2号厅 A350"
+      "alertedOfflineAt": null,
+      "lastDowntimeMinutes": 2771,
+      "lastTs": 1797407731969,
+      "name": "2号厅 A350",
+      "recoveredAt": "1797407726"
     },
     "TV-FE49": {
       "alertedOfflineAt": null,
@@ -30,9 +34,11 @@
       "recoveredAt": "1797068724"
     },
     "TV-FE99": {
-      "alertedOfflineAt": "1797407423",
-      "lastTs": 1797241414320,
-      "name": "5号厅 A320#18"
+      "alertedOfflineAt": null,
+      "lastDowntimeMinutes": 2771,
+      "lastTs": 1797407724916,
+      "name": "5号厅 A320#18",
+      "recoveredAt": "1797407726"
     }
   },
   "digestDate": "2026-12-16",
@@ -79,6 +85,27 @@
       "at": "1797407423",
       "device": "TV-FE99",
       "kind": "offline",
+      "name": "5号厅 A320#18"
+    },
+    {
+      "at": "1797407726",
+      "device": "TV-7372",
+      "kind": "online",
+      "minutes": 2771,
+      "name": "2号厅 737#2"
+    },
+    {
+      "at": "1797407726",
+      "device": "TV-A70B",
+      "kind": "online",
+      "minutes": 2771,
+      "name": "2号厅 A350"
+    },
+    {
+      "at": "1797407726",
+      "device": "TV-FE99",
+      "kind": "online",
+      "minutes": 2771,
       "name": "5号厅 A320#18"
     }
   ],
