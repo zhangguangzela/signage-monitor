@@ -1,10 +1,10 @@
 {
-  "checkedAt": "1797504025",
+  "checkedAt": "1797504320",
   "devices": {
     "TV-7372": {
-      "alertedOfflineAt": null,
+      "alertedOfflineAt": "1797504320",
       "lastDowntimeMinutes": 1070,
-      "lastTs": 1797479725786,
+      "lastTs": 1797479417816,
       "name": "2号厅 737#2",
       "recoveredAt": "1797479720"
     },
@@ -136,6 +136,12 @@
       "kind": "online",
       "minutes": 1070,
       "name": "5号厅 A320#18"
+    },
+    {
+      "at": "1797504320",
+      "device": "TV-7372",
+      "kind": "offline",
+      "name": "2号厅 737#2"
     }
   ],
   "version": 1
