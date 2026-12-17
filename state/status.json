@@ -1,12 +1,12 @@
 {
-  "checkedAt": "1797504320",
+  "checkedAt": "1797504628",
   "devices": {
     "TV-7372": {
-      "alertedOfflineAt": "1797504320",
-      "lastDowntimeMinutes": 1070,
-      "lastTs": 1797479417816,
+      "alertedOfflineAt": null,
+      "lastDowntimeMinutes": 420,
+      "lastTs": 1797504632324,
       "name": "2号厅 737#2",
-      "recoveredAt": "1797479720"
+      "recoveredAt": "1797504628"
     },
     "TV-7f3a": {
       "alertedOfflineAt": null,
@@ -141,6 +141,13 @@
       "at": "1797504320",
       "device": "TV-7372",
       "kind": "offline",
+      "name": "2号厅 737#2"
+    },
+    {
+      "at": "1797504628",
+      "device": "TV-7372",
+      "kind": "online",
+      "minutes": 420,
       "name": "2号厅 737#2"
     }
   ],
