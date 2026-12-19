@@ -1,70 +1,16 @@
-name: tv-monitor
-# cron re-arm 2026-12-12：错开整分钟，观察是否稳定触发
+# 已停用（2026-12-19）：看板掉线提醒改由 K30 Pro 上常驻的微信小桥 App 直接看 MQTT 心跳，
+# 并用小号微信通知主号；不再使用 GitHub Actions / Issue 邮件。
+# 调度触发已移除。要恢复云端监控：从 git 历史还原本文件并手动 Run workflow。
+name: tv-monitor (已停用)
 
 on:
-  schedule:
-    # 避开整点：GitHub 在 :00 :05 这些整分钟最容易丢触发
-    - cron: "2-59/5 * * * *"
   workflow_dispatch:
-    inputs:
-      mode:
-        description: "run = 正常一轮；test = 发 GitHub 通知测试；dry-run = 只判定不发送"
-        required: false
-        default: run
-        type: choice
-        options:
-          - run
-          - test
-          - dry-run
 
-permissions:
-  contents: write
-  issues: write
-
-concurrency:
-  group: tv-monitor
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  check:
+  retired:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: 检查电视状态
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          case "${{ inputs.mode }}" in
-            test) python3 check.py --test ;;
-            dry-run) python3 check.py --dry-run ;;
-            *) python3 check.py ;;
-          esac
-
-      - name: 回写状态
-        run: |
-          if git diff --quiet -- state/; then
-            echo "状态没有变化，不提交"
-            exit 0
-          fi
-          git config user.name "tv-monitor-bot"
-          git config user.email "tv-monitor-bot@users.noreply.github.com"
-          for attempt in 1 2 3; do
-            git add state
-            git commit -m "state: $(date -u +%FT%TZ)" || true
-            if git push; then
-              echo "状态已提交（第 $attempt 次尝试）"
-              exit 0
-            fi
-            echo "push 被拒，同步远端后重试（第 $attempt 次）"
-            git fetch origin main
-            git reset --mixed origin/main
-            sleep 3
-          done
-          echo "状态回写失败：连续三次 push 都没成功" >&2
-          exit 1
+      - name: retired
+        run: echo "已停用：看板掉线提醒现在由 K30 Pro 的微信小桥 App 负责。"
