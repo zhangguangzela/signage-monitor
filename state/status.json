@@ -1,5 +1,5 @@
 {
-  "checkedAt": "1797638124",
+  "checkedAt": "1797638429",
   "devices": {
     "TV-7372": {
       "alertedOfflineAt": null,
@@ -44,7 +44,7 @@
       "recoveredAt": "1797559223"
     }
   },
-  "digestDate": "2026-12-18",
+  "digestDate": "2026-12-19",
   "events": [
     {
       "at": "1796954992",
