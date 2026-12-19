@@ -1,3 +1,5 @@
+> **已停用（2026-12-19）**：看板掉线提醒已迁到 K30 Pro 上常驻的微信小桥 App —— 手机直接看 MQTT 心跳，并由小号微信通知「十列车的盐」。本仓库的 `tv-monitor` workflow 已禁用，不再发 issue / 邮件。原代码与 state 保留作回退：GitHub Actions → `tv-monitor` → Enable workflow 后可恢复云端通知。新链路说明见 `~/个人/wechat-alt-bridge/README.md`。
+
 # 南航科技看板 · 掉线提醒（云端版）
 
 电视上线/掉线 → **在 GitHub issue 里提醒，由 GitHub 发邮件**。由 GitHub Actions 每 5 分钟检查一次，**不依赖任何一台常开的电脑**。
